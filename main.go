@@ -114,8 +114,8 @@ func main() {
 					verboseLog("Found existing PR", []string{fmt.Sprintf("#%d", existingPR.Number)})
 				}
 			} else {
-				// Generate new pull request URL
-				url = fmt.Sprintf("https://github.com/%s/pull/new/%s", repoURL, currentBranch)
+				// No existing PR: open the repository top page
+				url = fmt.Sprintf("https://github.com/%s", repoURL)
 			}
 		}
 	}
