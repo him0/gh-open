@@ -5,7 +5,8 @@ GitHub CLI Extension to quickly open GitHub Pull Request pages in your browser.
 ## Features
 
 - Automatically detects the main remote (upstream, github, origin priority)
-- Opens new pull request page with current branch
+- Opens the existing pull request for the current branch, or the repository top page if none exists
+- Can force the new pull request page with `--force-new` flag
 - Can open pull requests list page with `--list` flag
 - Automatically opens browser on supported platforms (macOS, Linux, Windows)
 - Colored output for better visibility
@@ -37,12 +38,16 @@ gh open [options]
   - `never`: Never colorize output  
   - `auto`: Colorize output only when stdout is a terminal (default)
 - `--list`: Open pull requests list instead of new PR page
+- `--force-new`: Open new PR page even if an existing PR exists
 
 ### Examples
 
 ```bash
-# Open new pull request page for current branch
+# Open the PR for current branch (or the repository top page if there is no PR)
 gh open
+
+# Open new pull request page for current branch
+gh open --force-new
 
 # Open pull requests list
 gh open --list
@@ -63,7 +68,9 @@ This will:
 2. Find the main remote (priority: upstream, github, origin)
 3. Extract GitHub repository URL from remote
 4. Generate appropriate GitHub URL:
-   - New PR: `https://github.com/owner/repo/pull/new/branch`
+   - Existing PR: `https://github.com/owner/repo/pull/123`
+   - No PR: `https://github.com/owner/repo`
+   - New PR (`--force-new`): `https://github.com/owner/repo/pull/new/branch`
    - PR list: `https://github.com/owner/repo/pulls`
 5. Display the URL and open it in your default browser
 
@@ -71,8 +78,8 @@ This will:
 
 ```bash
 $ gh open --verbose
-https://github.com/owner/repo/pull/new/feature-branch
-$ open https://github.com/owner/repo/pull/new/feature-branch
+https://github.com/owner/repo
+$ open https://github.com/owner/repo
 ```
 
 ```bash
