@@ -77,7 +77,7 @@ func main() {
 	// Get main remote (first available in priority order: upstream, github, origin)
 	remote, err := getMainRemote()
 	if err != nil {
-		exitWithError(err.Error())
+		exitWithError("%s", err.Error())
 	}
 
 	// Convert remote URL to GitHub URL
