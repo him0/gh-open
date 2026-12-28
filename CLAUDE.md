@@ -38,6 +38,7 @@ go mod tidy
   - `never`: Never colorize output  
   - `auto`: Colorize output only when stdout is a terminal (default)
 - `--list`: Open pull requests list instead of new PR page
+- `--force-new`: Open new PR page even if an existing PR exists
 
 ## Architecture
 
@@ -62,7 +63,9 @@ The entire application is contained in a single `main.go` file with the followin
 
 ## GitHub URL Formats
 
-- **New PR**: `https://github.com/owner/repo/pull/new/branch`
+- **Existing PR**: `https://github.com/owner/repo/pull/123`
+- **No PR (default)**: `https://github.com/owner/repo`
+- **New PR (`--force-new`)**: `https://github.com/owner/repo/pull/new/branch`
 - **PR List**: `https://github.com/owner/repo/pulls`
 
 ## Release Process
