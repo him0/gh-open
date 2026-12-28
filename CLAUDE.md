@@ -48,14 +48,17 @@ go test -cover ./...
 The entire application is contained in a single `main.go` file with the following key functions:
 
 - `main()`: Entry point that orchestrates the workflow and parses command line flags
-- `getMainRemote()`: Finds the main remote (priority: upstream, github, origin)
-- `extractGitHubURL()`: Converts git remote URLs to GitHub repository format
+- `currentRepo()`: Finds the base repository with go-gh, in the same way as `gh`
+- `findOpenPR()`: Finds the open PR of the current branch with `gh pr view`
+- `newPRURL()` / `pushTarget()`: Build the new PR URL from where the branch is pushed to
 - `getCurrentBranch()`: Gets the current git branch name
 - `openBrowser()`: Opens URLs in the default browser across platforms
 - `verboseLog()`: Logs commands when --verbose flag is enabled
 - `colorizeOutput()`: Determines if color output should be enabled based on --color flag
 
 ## Key Implementation Details
+
+Leave repository, pull request and token handling to `gh` and go-gh. The extension does not read tokens or call the GitHub API itself.
 
 1. **Command Line Parsing**: Uses Go's `flag` package for --verbose, --color, and --list options
 2. **Verbose Logging**: Shows commands in `$ command args` format with magenta color
@@ -68,7 +71,7 @@ The entire application is contained in a single `main.go` file with the followin
 
 - **Existing PR**: `https://github.com/owner/repo/pull/123`
 - **No PR (default)**: `https://github.com/owner/repo`
-- **New PR (`--force-new`)**: `https://github.com/owner/repo/pull/new/branch`
+- **New PR (`--force-new`)**: `https://github.com/owner/repo/pull/new/branch` (the repository the branch is pushed to)
 - **PR List**: `https://github.com/owner/repo/pulls`
 
 ## Release Process
