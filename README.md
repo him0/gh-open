@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.svg" alt="gh open: your branch's pull request, in one command" width="100%"></p>
+
 # gh-open
 
 GitHub CLI Extension to quickly open GitHub Pull Request pages in your browser.
