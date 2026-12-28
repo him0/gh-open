@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="1200" height="400" role="img" aria-label="gh open: your branch's pull request, in one command">
+  <rect width="1200" height="400" rx="24" fill="#111a24"/>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-weight="700">
+    <text x="80" y="200" font-size="92" fill="#eaf2f8">gh <tspan dx="-34" fill="#62c8ff">open</tspan></text>
+  </g>
+  <text x="84" y="252" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="22" fill="#90a4b5">Your branch's pull request, in one command.</text>
+
+  <!-- main and the current branch -->
+  <g fill="none" stroke-width="6" stroke-linecap="round">
+    <line x1="626" y1="280" x2="746" y2="280" stroke="#26394a"/>
+    <path d="M626 280C666 280 650 200 690 200H746" stroke="#62c8ff"/>
+  </g>
+  <g fill="#111a24" stroke="#55697a" stroke-width="5">
+    <circle cx="626" cy="280" r="13"/>
+    <circle cx="746" cy="280" r="13"/>
+  </g>
+  <circle cx="690" cy="200" r="13" fill="#62c8ff"/>
+  <circle cx="746" cy="200" r="17" fill="#62c8ff"/>
+  <line x1="746" y1="154" x2="746" y2="180" stroke="#55697a" stroke-width="2"/>
+
+  <!-- open arrow -->
+  <line x1="780" y1="200" x2="820" y2="200" stroke="#62c8ff" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 10"/>
+  <path d="M826 191l13 9-13 9z" fill="#62c8ff"/>
+
+  <!-- browser -->
+  <rect x="856" y="96" width="290" height="208" rx="14" fill="#18242f" stroke="#55697a" stroke-width="2"/>
+  <line x1="856" y1="142" x2="1146" y2="142" stroke="#55697a" stroke-width="2"/>
+  <g fill="#55697a">
+    <circle cx="876" cy="119" r="5"/>
+    <circle cx="893" cy="119" r="5"/>
+    <circle cx="910" cy="119" r="5"/>
+  </g>
+  <rect x="928" y="106" width="206" height="26" rx="8" fill="#111a24"/>
+
+  <!-- pull request -->
+  <rect x="878" y="164" width="150" height="14" rx="7" fill="#eaf2f8"/>
+  <rect x="878" y="194" width="88" height="32" rx="16" fill="#62c8ff"/>
+  <g fill="none" stroke="#111a24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="893" cy="204" r="2.5"/>
+    <circle cx="893" cy="216" r="2.5"/>
+    <circle cx="904" cy="216" r="2.5"/>
+    <path d="M893 206.5V213.5M904 213.5V207q0-3-3-3h-2M901 201.5l-2.5 2.5 2.5 2.5"/>
+  </g>
+  <g fill="#2b3f50">
+    <rect x="978" y="205" width="118" height="10" rx="5"/>
+    <rect x="878" y="246" width="246" height="10" rx="5"/>
+    <rect x="878" y="268" width="180" height="10" rx="5"/>
+  </g>
+
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-weight="700" text-anchor="middle">
+    <rect x="694" y="118" width="104" height="36" rx="8" fill="#eaf2f8"/>
+    <text x="746" y="142" font-size="17" fill="#111a24">feature</text>
+    <text x="746" y="322" font-size="17" fill="#55697a">main</text>
+    <text x="1031" y="124" font-size="14" font-weight="400" fill="#90a4b5">owner/repo/pull/<tspan fill="#62c8ff">123</tspan></text>
+    <text x="936" y="215" font-size="14" fill="#111a24">Open</text>
+  </g>
+</svg>
