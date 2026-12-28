@@ -41,6 +41,8 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          # Without cgo, the Linux binary also runs on systems without glibc
+          CGO_ENABLED: '0'
         run: |
           go mod download
           go build -o ${{ matrix.name }} -ldflags="-s -w" .

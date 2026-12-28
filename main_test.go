@@ -43,7 +43,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Chdir(t.TempDir())
 	// go-gh reads the configuration once per process, so tests choose the known
 	// hosts through the environment.
-	for _, name := range []string{"GH_HOST", "GH_REPO", "GH_PATH", "GITHUB_TOKEN"} {
+	for _, name := range []string{"GH_BROWSER", "BROWSER", "GH_HOST", "GH_REPO", "GH_PATH", "GITHUB_TOKEN"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv("GH_CONFIG_DIR", t.TempDir())
@@ -283,6 +283,39 @@ func TestMainList(t *testing.T) {
 	e.wantOpened(want)
 }
 
+func TestMainDetachedHead(t *testing.T) {
+	newRepoEnv(t, "main", "origin", originURL).detachHead() // gh must not be called
+	if got, want := runMain(t), (result{stdout: "https://github.com/him0/gh-open\n"}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestMainInvalidColor(t *testing.T) {
+	newRepoEnv(t, "main", "origin", originURL)
+	want := result{stderr: "invalid value \"--list\" for --color: use always, never or auto\n", exitCode: 2}
+	if got := runMain(t, "--color", "--list"); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestMainBrowser(t *testing.T) {
+	const url = "https://github.com/him0/gh-open/pulls"
+	t.Run("failure is reported", func(t *testing.T) {
+		newRepoEnv(t, "main", "origin", originURL).fakeBrowser("echo noise; exit 3")
+		want := result{stdout: url + "\n", stderr: "Warning: failed to open the browser: exit status 3\n"}
+		if got := runMain(t, "--list"); got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	})
+	t.Run("GH_BROWSER", func(t *testing.T) {
+		e := newRepoEnv(t, "main", "origin", originURL)
+		e.command("my-browser", fmt.Sprintf(`echo "$*" > '%s'`, e.opened))
+		t.Setenv("GH_BROWSER", "my-browser --tab")
+		runMain(t, "--list")
+		e.wantOpened("--tab " + url)
+	})
+}
+
 func TestMainErrors(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -298,13 +331,13 @@ func TestMainErrors(t *testing.T) {
 			newRepoEnv(t, "main", "origin", originURL)
 			t.Setenv("GH_TOKEN", "")
 		}, "gh is not logged in to any GitHub host, run `gh auth login`"},
-		{"detached HEAD", func(t *testing.T) { newRepoEnv(t, "main", "origin", originURL).detachHead() },
-			"Failed to get current branch: exit status 128"},
+		{"--force-new on a detached HEAD", func(t *testing.T) { newRepoEnv(t, "main", "origin", originURL).detachHead() },
+			"--force-new needs a branch, but HEAD is detached"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.setup(t)
-			if got, want := runMain(t), (result{stderr: tt.want + "\n", exitCode: 1}); got != want {
+			if got, want := runMain(t, "--force-new"), (result{stderr: tt.want + "\n", exitCode: 1}); got != want {
 				t.Errorf("got %+v, want %+v", got, want)
 			}
 		})
@@ -332,13 +365,9 @@ func TestMainVerbose(t *testing.T) {
 	t.Run("existing PR and browser command", func(t *testing.T) {
 		e := newRepoEnv(t, "main", "origin", originURL)
 		e.fakeGH(ghOpenPR)
-		browser := "xdg-open"
-		if runtime.GOOS == "darwin" {
-			browser = "open"
-		}
 		// Even with --color=always, the log is plain when stderr is not a terminal.
 		got := runMain(t, "--verbose", "--color=always").stderr
-		want := "$ gh pr view --json number,url,state\n$ Found existing PR #12\n$ " + filepath.Join(e.binDir, browser) + " https://github.com/him0/gh-open/pull/12\n"
+		want := "$ gh pr view --json number,url,state\n$ Found existing PR #12\n$ Opening in browser https://github.com/him0/gh-open/pull/12\n"
 		if got != want {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}
@@ -348,7 +377,7 @@ func TestMainVerbose(t *testing.T) {
 		e.git("init", "-q", "-b", "main")
 		e.git("remote", "add", "origin", originURL)
 		got := runMain(t, "--verbose")
-		for _, want := range []string{"Warning: failed to look up the pull request: ", "$ Failed to open browser "} {
+		for _, want := range []string{"Warning: failed to look up the pull request: ", "Warning: failed to open the browser: "} {
 			if !strings.Contains(got.stderr, want) {
 				t.Errorf("stderr = %q, want it to contain %q", got.stderr, want)
 			}
@@ -384,7 +413,7 @@ Options:
   --color string
         colorize output (always, never, auto) (default "auto")
   --list
-        open pull requests list instead of new PR
+        open the pull requests list
   --force-new
         force open new PR page even if existing PR exists
 `
