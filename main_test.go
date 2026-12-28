@@ -74,7 +74,7 @@ func (e *testEnv) command(name, script string) {
 }
 
 func (e *testEnv) fakeGH() {
-	e.command("gh", `[ "$*" = "auth token" ] && echo `+testToken)
+	e.command("gh", `[ "$*" = "auth token --hostname github.com" ] && echo `+testToken)
 }
 
 func (e *testEnv) fakeBrowser(script string) {
@@ -231,6 +231,25 @@ func TestMainOpensURL(t *testing.T) {
 	}
 }
 
+func TestMainEscapesBranch(t *testing.T) {
+	const branch, want = "fix/a&state=all#1%41", "https://github.com/him0/gh-open/pull/new/fix/a&state=all%231%2541"
+	for _, args := range [][]string{{"--force-new"}, nil} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			newRepoEnv(t, branch, "origin", originURL)
+			stubHTTP(t, func(r *http.Request) (*http.Response, error) {
+				q := r.URL.Query()
+				if len(q) != 2 || q.Get("head") != "him0:"+branch || q.Get("state") != "open" {
+					t.Errorf("query = %v, want the branch in head only", q)
+				}
+				return respond(500, ``)(r)
+			})
+			if got := runMain(t, args...); got != (result{stdout: want + "\n"}) {
+				t.Errorf("got %+v, want stdout %q", got, want)
+			}
+		})
+	}
+}
+
 // The PR list needs no branch, so it also works on a detached HEAD.
 func TestMainList(t *testing.T) {
 	e := newRepoEnv(t, "main", "origin", originURL)
@@ -253,6 +272,9 @@ func TestMainErrors(t *testing.T) {
 		{"no remotes", func(t *testing.T) { newRepoEnv(t, "main") }, "no git remotes found"},
 		{"not GitHub", func(t *testing.T) { newRepoEnv(t, "main", "origin", "https://gitlab.com/o/r.git") },
 			"Failed to extract GitHub repository URL: not a GitHub repository URL: https://gitlab.com/o/r.git"},
+		{"credentials and control characters", func(t *testing.T) {
+			newRepoEnv(t, "main", "origin", "https://user:secret@github.com/o/r\x1b]0;x\a.git")
+		}, "Failed to extract GitHub repository URL: not a GitHub repository URL: https://***@github.com/o/r?]0;x?.git"},
 		{"detached HEAD", func(t *testing.T) { newRepoEnv(t, "main", "origin", originURL).detachHead() },
 			"Failed to get current branch: exit status 128"},
 	}
@@ -357,6 +379,7 @@ func TestGetMainRemote(t *testing.T) {
 		{"upstream first", []string{"origin", "github", "upstream", "other"}, "upstream"},
 		{"github before origin", []string{"origin", "github", "other"}, "github"},
 		{"origin before others", []string{"other", "origin", "another"}, "origin"},
+		{"first by name without a known remote", []string{"d", "b", "e", "c", "a"}, "a"},
 		{"only an unknown remote", []string{"other"}, "other"},
 	}
 	for _, tt := range tests {
@@ -399,6 +422,8 @@ func TestExtractGitHubURL(t *testing.T) {
 		{"git@github.com:owner/repo", "owner/repo"},
 		{"https://github.com/owner/repo.git", "owner/repo"},
 		{"https://github.com/owner/repo", "owner/repo"},
+		{"https://github.com/owner/re?po#\x1b", "owner/re%3Fpo%23%1B"},
+		{"git@github.com:owner/re?po", "owner/re%3Fpo"},
 		{"https://github.com/owner", ""},
 		{"git@github.com:owner", ""},
 		{"https://githubXcom/owner/repo", ""},
@@ -446,7 +471,7 @@ func TestCheckExistingPRRequest(t *testing.T) {
 		t.Errorf("got %+v, want the first PR", *pr)
 	}
 
-	if got, want := req.Method+" "+req.URL.String(), "GET https://api.github.com/repos/owner/repo/pulls?head=owner:feature/x&state=open"; got != want {
+	if got, want := req.Method+" "+req.URL.String(), "GET https://api.github.com/repos/owner/repo/pulls?head=owner:feature%2Fx&state=open"; got != want {
 		t.Errorf("request = %q, want %q", got, want)
 	}
 	if got, want := req.Header.Get("Authorization"), "token "+testToken; got != want {
@@ -483,7 +508,7 @@ func TestCheckExistingPRErrors(t *testing.T) {
 	}{
 		{"repository without owner", "repo", "b", nil, "invalid repository URL format"},
 		{"repository with extra path", "o/r/x", "b", nil, "invalid repository URL format"},
-		{"invalid request URL", "o/r", "b\x7f", nil, "invalid control character in URL"},
+		{"invalid request URL", "o/r\x7f", "b", nil, "invalid control character in URL"},
 		{"network error", "o/r", "b", func(*http.Request) (*http.Response, error) { return nil, errNetwork }, errNetwork.Error()},
 		{"non-200 status", "o/r", "b", respond(404, `[]`), "GitHub API returned status 404"},
 		{"body read error", "o/r", "b", func(r *http.Request) (*http.Response, error) {

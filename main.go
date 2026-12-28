@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mattn/go-isatty"
 )
@@ -102,14 +104,14 @@ func main() {
 
 		if forceNewFlag {
 			// Force new PR page
-			url = fmt.Sprintf("https://github.com/%s/pull/new/%s", repoURL, currentBranch)
+			url = fmt.Sprintf("https://github.com/%s/pull/new/%s", repoURL, escapePath(currentBranch))
 		} else {
 			// Check if there's an existing PR for this branch
 			existingPR, err := checkExistingPR(repoURL, currentBranch)
 			if err != nil {
 				verboseLog("Warning: Failed to check existing PR", []string{err.Error()})
 				// Fall back to new PR URL
-				url = fmt.Sprintf("https://github.com/%s/pull/new/%s", repoURL, currentBranch)
+				url = fmt.Sprintf("https://github.com/%s/pull/new/%s", repoURL, escapePath(currentBranch))
 			} else if existingPR != nil {
 				// Use existing PR URL
 				url = existingPR.URL
@@ -172,19 +174,15 @@ func getRemotes() ([]Remote, error) {
 		return nil, err
 	}
 
-	remoteMap := make(map[string]string)
+	// Keep git's order so that the choice of remote is the same on every run
+	var remotes []Remote
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 
 	for _, line := range lines {
 		parts := strings.Fields(line)
 		if len(parts) >= 2 && strings.HasSuffix(line, "(fetch)") {
-			remoteMap[parts[0]] = parts[1]
+			remotes = append(remotes, Remote{Name: parts[0], URL: parts[1]})
 		}
-	}
-
-	var remotes []Remote
-	for name, url := range remoteMap {
-		remotes = append(remotes, Remote{Name: name, URL: url})
 	}
 
 	return remotes, nil
@@ -206,16 +204,39 @@ func extractGitHubURL(remoteURL string) (string, error) {
 	// Handle SSH URLs (git@github.com:owner/repo)
 	sshRegex := regexp.MustCompile(`^git@github\.com:(.+/.+)$`)
 	if matches := sshRegex.FindStringSubmatch(url); len(matches) > 1 {
-		return matches[1], nil
+		return escapePath(matches[1]), nil
 	}
 
 	// Handle HTTPS URLs (https://github.com/owner/repo)
 	httpsRegex := regexp.MustCompile(`^https://github\.com/(.+/.+)$`)
 	if matches := httpsRegex.FindStringSubmatch(url); len(matches) > 1 {
-		return matches[1], nil
+		return escapePath(matches[1]), nil
 	}
 
-	return "", fmt.Errorf("not a GitHub repository URL: %s", remoteURL)
+	return "", fmt.Errorf("not a GitHub repository URL: %s", redactURL(remoteURL))
+}
+
+var userinfoRegex = regexp.MustCompile(`://.*@`)
+
+// redactURL makes a remote URL safe to print: it hides credentials and replaces
+// characters that could control the terminal.
+func redactURL(remoteURL string) string {
+	printable := strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, remoteURL)
+	return userinfoRegex.ReplaceAllString(printable, "://***@")
+}
+
+// escapePath escapes each segment of a slash-separated URL path.
+func escapePath(path string) string {
+	segments := strings.Split(path, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/")
 }
 
 func openBrowser(url string) error {
@@ -267,7 +288,9 @@ func colorizeOutput() bool {
 }
 
 func getGitHubToken() (string, error) {
-	cmd := exec.Command("gh", "auth", "token")
+	// Without --hostname, gh may return a GitHub Enterprise token, which must not
+	// be sent to api.github.com
+	cmd := exec.Command("gh", "auth", "token", "--hostname", "github.com")
 	output, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -287,9 +310,9 @@ func checkExistingPR(repoURL, branch string) (*PullRequest, error) {
 	}
 	owner, repo := parts[0], parts[1]
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s/%s/pulls?head=%s:%s&state=open", owner, repo, owner, branch)
-	
-	req, err := http.NewRequest("GET", url, nil)
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/pulls?head=%s:%s&state=open", owner, repo, owner, url.QueryEscape(branch))
+
+	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
 		return nil, err
 	}
