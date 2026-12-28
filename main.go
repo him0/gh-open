@@ -40,6 +40,9 @@ var (
 	colorFlag  string
 	listFlag   bool
 	forceNewFlag bool
+
+	// osExit is replaced in tests to observe the exit code
+	osExit = os.Exit
 )
 
 func main() {
@@ -324,5 +327,5 @@ func checkExistingPR(repoURL, branch string) (*PullRequest, error) {
 
 func exitWithError(format string, args ...interface{}) {
 	fmt.Fprintf(os.Stderr, "%s%s%s\n", lightRed, fmt.Sprintf(format, args...), resetColor)
-	os.Exit(1)
+	osExit(1)
 }

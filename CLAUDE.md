@@ -15,6 +15,9 @@ go build -o gh-open .
 # Run go mod tidy to update dependencies
 go mod tidy
 
+# Run the automated tests with coverage
+go test -cover ./...
+
 # Test locally (from the gh-open directory)
 ./gh-open
 
