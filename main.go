@@ -10,13 +10,15 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/cli/browser"
 	"github.com/cli/go-gh/v2"
 	"github.com/cli/go-gh/v2/pkg/auth"
+	ghbrowser "github.com/cli/go-gh/v2/pkg/browser"
 	"github.com/cli/go-gh/v2/pkg/repository"
 	"github.com/cli/go-gh/v2/pkg/ssh"
 	"github.com/mattn/go-isatty"
@@ -48,17 +50,21 @@ func main() {
 	// Parse command line flags
 	flag.BoolVar(&verbose, "verbose", false, "verbose output")
 	flag.StringVar(&colorFlag, "color", "auto", "colorize output (always, never, auto)")
-	flag.BoolVar(&listFlag, "list", false, "open pull requests list instead of new PR")
+	flag.BoolVar(&listFlag, "list", false, "open the pull requests list")
 	flag.BoolVar(&forceNewFlag, "force-new", false, "force open new PR page even if existing PR exists")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: %s [options]\n", os.Args[0])
 		fmt.Fprintf(os.Stderr, "\nOptions:\n")
 		fmt.Fprintf(os.Stderr, "  --verbose\n        verbose output\n")
 		fmt.Fprintf(os.Stderr, "  --color string\n        colorize output (always, never, auto) (default \"auto\")\n")
-		fmt.Fprintf(os.Stderr, "  --list\n        open pull requests list instead of new PR\n")
+		fmt.Fprintf(os.Stderr, "  --list\n        open the pull requests list\n")
 		fmt.Fprintf(os.Stderr, "  --force-new\n        force open new PR page even if existing PR exists\n")
 	}
 	flag.Parse()
+	if !slices.Contains([]string{"always", "never", "auto"}, colorFlag) {
+		fmt.Fprintf(os.Stderr, "invalid value %q for --color: use always, never or auto\n", colorFlag)
+		osExit(2)
+	}
 
 	// Set up color output
 	colorize := colorizeOutput()
@@ -87,24 +93,25 @@ func main() {
 		// Generate pull requests list URL
 		url = repoURL(repo) + "/pulls"
 	} else {
-		// Get current branch
-		currentBranch, err := getCurrentBranch()
-		if err != nil {
-			exitWithError("Failed to get current branch: %s", err.Error())
-		}
+		currentBranch, onBranch := getCurrentBranch()
 
 		if forceNewFlag {
+			if !onBranch {
+				exitWithError("--force-new needs a branch, but HEAD is detached")
+			}
 			// Force new PR page
 			url = newPRURL(repo, currentBranch)
 		} else {
 			// Without an open PR, open the repository top page
 			url = repoURL(repo)
-			pr, err := findOpenPR()
-			if err != nil {
-				warn("failed to look up the pull request: %s", err.Error())
-			} else if pr != nil {
-				url = pr.URL
-				verboseLog("Found existing PR", []string{fmt.Sprintf("#%d", pr.Number)})
+			if onBranch {
+				pr, err := findOpenPR()
+				if err != nil {
+					warn("failed to look up the pull request: %s", err.Error())
+				} else if pr != nil {
+					url = pr.URL
+					verboseLog("Found existing PR", []string{fmt.Sprintf("#%d", pr.Number)})
+				}
 			}
 		}
 	}
@@ -114,7 +121,7 @@ func main() {
 
 	// Open browser if available
 	if err := openBrowser(url); err != nil {
-		verboseLog("Failed to open browser", []string{err.Error()})
+		warn("failed to open the browser: %s", err.Error())
 	}
 }
 
@@ -140,13 +147,10 @@ func repoURL(repo repository.Repository) string {
 	return fmt.Sprintf("https://%s/%s/%s", repo.Host, url.PathEscape(repo.Owner), url.PathEscape(repo.Name))
 }
 
-func getCurrentBranch() (string, error) {
-	cmd := exec.Command("git", "symbolic-ref", "--short", "HEAD")
-	output, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(output)), nil
+// getCurrentBranch reports false on a detached HEAD.
+func getCurrentBranch() (string, bool) {
+	output, err := exec.Command("git", "symbolic-ref", "--quiet", "--short", "HEAD").Output()
+	return strings.TrimSpace(string(output)), err == nil
 }
 
 // newPRURL returns the page for creating a pull request from the branch. It is
@@ -229,29 +233,27 @@ func escapePath(path string) string {
 	return strings.Join(segments, "/")
 }
 
+// browserStartTime is how long to wait for the browser to report a failure.
+const browserStartTime = time.Second
+
+// openBrowser opens the URL in the browser that gh would use: GH_BROWSER, the
+// browser setting of gh, BROWSER, or the default of the platform.
 func openBrowser(url string) error {
-	var cmd *exec.Cmd
+	verboseLog("Opening in browser", []string{url})
+	// The browser can outlive this process, so it must not hold our output open
+	browser.Stdout, browser.Stderr = nil, nil
+	b := ghbrowser.New("", nil, nil)
 
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", url)
-	case "linux":
-		cmd = exec.Command("xdg-open", url)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	default:
-		return fmt.Errorf("unsupported platform: %s", runtime.GOOS)
-	}
-
-	verboseLog(cmd.Path, cmd.Args[1:])
-	err := cmd.Start()
-	if err != nil {
+	// Some launchers run until the browser is closed, so only wait for failures
+	// that show up early
+	result := make(chan error, 1)
+	go func() { result <- b.Browse(url) }()
+	select {
+	case err := <-result:
 		return err
+	case <-time.After(browserStartTime):
+		return nil
 	}
-
-	// Don't wait for the browser to exit
-	go cmd.Wait()
-	return nil
 }
 
 func verboseLog(cmd string, args []string) {
@@ -270,8 +272,6 @@ func colorizeOutput() bool {
 		return true
 	case "never":
 		return false
-	case "auto":
-		return isatty.IsTerminal(os.Stdout.Fd())
 	default:
 		return isatty.IsTerminal(os.Stdout.Fd())
 	}

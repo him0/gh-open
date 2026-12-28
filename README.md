@@ -33,11 +33,11 @@ gh open [options]
 ### Options
 
 - `--verbose`: Show commands being executed
-- `--color[=WHEN]`: Control color output
+- `--color=WHEN`: Control color output
   - `always`: Always colorize output
   - `never`: Never colorize output  
   - `auto`: Colorize output only when stdout is a terminal (default)
-- `--list`: Open pull requests list instead of new PR page
+- `--list`: Open the pull requests list
 - `--force-new`: Open new PR page even if an existing PR exists
 
 ### Examples
@@ -78,8 +78,9 @@ This will:
 
 ```bash
 $ gh open --verbose
+$ gh pr view --json number,url,state
 https://github.com/owner/repo
-$ open https://github.com/owner/repo
+$ Opening in browser https://github.com/owner/repo
 ```
 
 ```bash
@@ -97,8 +98,9 @@ https://github.com/owner/repo/pulls
 ## Notes
 
 - Supports SSH (including host aliases) and HTTPS GitHub remote URLs
-- Automatically opens browser on macOS (open), Linux (xdg-open), and Windows (rundll32)
+- Opens the browser set in `GH_BROWSER`, `gh config set browser` or `BROWSER`, or else the default browser. If that fails, a warning is printed and the exit status stays 0
 - Works with github.com and with GitHub Enterprise hosts that `gh` is logged in to
+- On a detached HEAD, the repository top page is opened
 - If the pull request lookup fails, a warning is printed and the repository top page is opened
 
 ## License

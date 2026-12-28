@@ -18,6 +18,11 @@ go mod tidy
 # Run the automated tests with coverage
 go test -cover ./...
 
+# Run the checks that CI runs
+gofmt -l .
+go vet ./...
+go test ./...
+
 # Test locally (from the gh-open directory)
 ./gh-open
 
@@ -36,11 +41,11 @@ go test -cover ./...
 ## Command Line Options
 
 - `--verbose`: Show commands being executed
-- `--color[=WHEN]`: Control color output
+- `--color=WHEN`: Control color output
   - `always`: Always colorize output
   - `never`: Never colorize output  
   - `auto`: Colorize output only when stdout is a terminal (default)
-- `--list`: Open pull requests list instead of new PR page
+- `--list`: Open the pull requests list
 - `--force-new`: Open new PR page even if an existing PR exists
 
 ## Architecture
@@ -52,7 +57,7 @@ The entire application is contained in a single `main.go` file with the followin
 - `findOpenPR()`: Finds the open PR of the current branch with `gh pr view`
 - `newPRURL()` / `pushTarget()`: Build the new PR URL from where the branch is pushed to
 - `getCurrentBranch()`: Gets the current git branch name
-- `openBrowser()`: Opens URLs in the default browser across platforms
+- `openBrowser()`: Opens URLs in the browser that `gh` would use
 - `verboseLog()`: Logs commands when --verbose flag is enabled
 - `colorizeOutput()`: Determines if color output should be enabled based on --color flag
 
@@ -64,7 +69,7 @@ Leave repository, pull request and token handling to `gh` and go-gh. The extensi
 2. **Verbose Logging**: Shows commands in `$ command args` format with magenta color
 3. **Color Output**: Uses ANSI escape codes with isatty detection for terminal-aware coloring
 4. **URL Generation**: Supports both new PR and PR list URLs based on --list flag
-5. **Cross-platform Browser Opening**: Uses platform-specific commands (open, xdg-open, rundll32)
+5. **Cross-platform Browser Opening**: Uses go-gh, and waits up to a second for the launcher to fail
 6. **Error Handling**: All errors exit with status code 1 and colored error messages to stderr
 
 ## GitHub URL Formats
