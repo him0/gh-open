@@ -4,8 +4,8 @@ GitHub CLI Extension to quickly open GitHub Pull Request pages in your browser.
 
 ## Features
 
-- Automatically detects the main remote (upstream, github, origin priority)
-- Opens the existing pull request for the current branch, or the repository top page if none exists
+- Uses the same repository as `gh`: `GH_REPO`, then `gh repo set-default`, then the upstream, github and origin remotes
+- Opens the open pull request for the current branch, including one from a fork, or the repository top page if none exists
 - Can force the new pull request page with `--force-new` flag
 - Can open pull requests list page with `--list` flag
 - Automatically opens browser on supported platforms (macOS, Linux, Windows)
@@ -65,12 +65,12 @@ gh open --list --verbose --color=never
 
 This will:
 1. Check if the current directory is a git repository
-2. Find the main remote (priority: upstream, github, origin)
-3. Extract GitHub repository URL from remote
+2. Find the repository in the same way as `gh`
+3. Look up the pull request with `gh pr view`
 4. Generate appropriate GitHub URL:
    - Existing PR: `https://github.com/owner/repo/pull/123`
    - No PR: `https://github.com/owner/repo`
-   - New PR (`--force-new`): `https://github.com/owner/repo/pull/new/branch`
+   - New PR (`--force-new`): `https://github.com/owner/repo/pull/new/branch`, where `owner/repo` is the repository the branch is pushed to
    - PR list: `https://github.com/owner/repo/pulls`
 5. Display the URL and open it in your default browser
 
@@ -96,9 +96,10 @@ https://github.com/owner/repo/pulls
 
 ## Notes
 
-- Supports SSH and HTTPS GitHub remote URLs
+- Supports SSH (including host aliases) and HTTPS GitHub remote URLs
 - Automatically opens browser on macOS (open), Linux (xdg-open), and Windows (rundll32)
-- Only works with GitHub repositories (github.com)
+- Works with github.com and with GitHub Enterprise hosts that `gh` is logged in to
+- If the pull request lookup fails, a warning is printed and the repository top page is opened
 
 ## License
 

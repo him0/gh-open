@@ -1,11 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -15,32 +15,29 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/cli/go-gh/v2"
+	"github.com/cli/go-gh/v2/pkg/auth"
+	"github.com/cli/go-gh/v2/pkg/repository"
+	"github.com/cli/go-gh/v2/pkg/ssh"
 	"github.com/mattn/go-isatty"
 )
 
-type Remote struct {
-	Name string
-	URL  string
-}
-
 type PullRequest struct {
 	Number int    `json:"number"`
-	URL    string `json:"html_url"`
-	Head   struct {
-		Ref string `json:"ref"`
-	} `json:"head"`
+	URL    string `json:"url"`
+	State  string `json:"state"`
 }
 
 var (
-	green      = "\033[32m"
-	lightGreen = "\033[32;1m"
-	red        = "\033[31m"
-	lightRed   = "\033[31;1m"
-	magenta    = "\033[35m"
-	resetColor = "\033[0m"
-	verbose    bool
-	colorFlag  string
-	listFlag   bool
+	green        = "\033[32m"
+	lightGreen   = "\033[32;1m"
+	red          = "\033[31m"
+	lightRed     = "\033[31;1m"
+	magenta      = "\033[35m"
+	resetColor   = "\033[0m"
+	verbose      bool
+	colorFlag    string
+	listFlag     bool
 	forceNewFlag bool
 
 	// osExit is replaced in tests to observe the exit code
@@ -79,22 +76,16 @@ func main() {
 		exitWithError("fatal: Not a git repository")
 	}
 
-	// Get main remote (first available in priority order: upstream, github, origin)
-	remote, err := getMainRemote()
+	// Pick the same repository that gh itself would use
+	repo, err := currentRepo()
 	if err != nil {
-		exitWithError("%s", err.Error())
-	}
-
-	// Convert remote URL to GitHub URL
-	repoURL, err := extractGitHubURL(remote.URL)
-	if err != nil {
-		exitWithError("Failed to extract GitHub repository URL: %s", err.Error())
+		exitWithError("%s", redact(err.Error()))
 	}
 
 	var url string
 	if listFlag {
 		// Generate pull requests list URL
-		url = fmt.Sprintf("https://github.com/%s/pulls", repoURL)
+		url = repoURL(repo) + "/pulls"
 	} else {
 		// Get current branch
 		currentBranch, err := getCurrentBranch()
@@ -104,23 +95,16 @@ func main() {
 
 		if forceNewFlag {
 			// Force new PR page
-			url = fmt.Sprintf("https://github.com/%s/pull/new/%s", repoURL, escapePath(currentBranch))
+			url = newPRURL(repo, currentBranch)
 		} else {
-			// Check if there's an existing PR for this branch
-			existingPR, err := checkExistingPR(repoURL, currentBranch)
+			// Without an open PR, open the repository top page
+			url = repoURL(repo)
+			pr, err := findOpenPR()
 			if err != nil {
-				verboseLog("Warning: Failed to check existing PR", []string{err.Error()})
-				// Fall back to new PR URL
-				url = fmt.Sprintf("https://github.com/%s/pull/new/%s", repoURL, escapePath(currentBranch))
-			} else if existingPR != nil {
-				// Use existing PR URL
-				url = existingPR.URL
-				if verbose {
-					verboseLog("Found existing PR", []string{fmt.Sprintf("#%d", existingPR.Number)})
-				}
-			} else {
-				// No existing PR: open the repository top page
-				url = fmt.Sprintf("https://github.com/%s", repoURL)
+				warn("failed to look up the pull request: %s", err.Error())
+			} else if pr != nil {
+				url = pr.URL
+				verboseLog("Found existing PR", []string{fmt.Sprintf("#%d", pr.Number)})
 			}
 		}
 	}
@@ -141,51 +125,19 @@ func checkGitRepo() error {
 	return cmd.Run()
 }
 
-func getMainRemote() (*Remote, error) {
-	// Priority order: upstream, github, origin, others
-	priorityOrder := []string{"upstream", "github", "origin"}
-
-	remotes, err := getRemotes()
-	if err != nil {
-		return nil, err
+// currentRepo returns the repository that pull requests are opened against. Like
+// gh, it honors GH_REPO and `gh repo set-default`, then prefers the remotes
+// upstream, github and origin. Remotes on hosts gh is not logged in to are
+// ignored.
+func currentRepo() (repository.Repository, error) {
+	if os.Getenv("GH_REPO") == "" && len(auth.KnownHosts()) == 0 {
+		return repository.Repository{}, errors.New("gh is not logged in to any GitHub host, run `gh auth login`")
 	}
-
-	if len(remotes) == 0 {
-		return nil, fmt.Errorf("no git remotes found")
-	}
-
-	// Check priority remotes first
-	for _, priority := range priorityOrder {
-		for _, remote := range remotes {
-			if remote.Name == priority {
-				return &remote, nil
-			}
-		}
-	}
-
-	// Return first remote if no priority match
-	return &remotes[0], nil
+	return repository.Current()
 }
 
-func getRemotes() ([]Remote, error) {
-	cmd := exec.Command("git", "remote", "-v")
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-
-	// Keep git's order so that the choice of remote is the same on every run
-	var remotes []Remote
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-
-	for _, line := range lines {
-		parts := strings.Fields(line)
-		if len(parts) >= 2 && strings.HasSuffix(line, "(fetch)") {
-			remotes = append(remotes, Remote{Name: parts[0], URL: parts[1]})
-		}
-	}
-
-	return remotes, nil
+func repoURL(repo repository.Repository) string {
+	return fmt.Sprintf("https://%s/%s/%s", repo.Host, url.PathEscape(repo.Owner), url.PathEscape(repo.Name))
 }
 
 func getCurrentBranch() (string, error) {
@@ -197,36 +149,74 @@ func getCurrentBranch() (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-func extractGitHubURL(remoteURL string) (string, error) {
-	// Remove .git suffix if present
-	url := strings.TrimSuffix(remoteURL, ".git")
+// newPRURL returns the page for creating a pull request from the branch. It is
+// the page of the repository the branch is pushed to: for a fork, GitHub compares
+// the branch with the parent repository.
+func newPRURL(base repository.Repository, branch string) string {
+	head, headBranch := pushTarget(base, branch)
+	return repoURL(head) + "/pull/new/" + escapePath(headBranch)
+}
 
-	// Handle SSH URLs (git@github.com:owner/repo)
-	sshRegex := regexp.MustCompile(`^git@github\.com:(.+/.+)$`)
-	if matches := sshRegex.FindStringSubmatch(url); len(matches) > 1 {
-		return escapePath(matches[1]), nil
+// pushTarget returns the repository and the branch name that `git push` uses for
+// the local branch. It falls back to the base repository.
+func pushTarget(base repository.Repository, branch string) (repository.Repository, string) {
+	remote, headBranch := "", branch
+	// A branch name cannot hold the characters that are special in a ref pattern
+	if out, err := exec.Command("git", "for-each-ref",
+		"--format=%(push:remotename)%00%(upstream:remotename)%00%(upstream:remoteref)", "refs/heads/"+branch).Output(); err == nil {
+		if f := strings.Split(strings.TrimSpace(string(out)), "\x00"); len(f) == 3 {
+			remote = f[0]
+			// git pushes to a differently named branch only in this mode
+			if name, ok := strings.CutPrefix(f[2], "refs/heads/"); ok && f[0] == f[1] && pushesToUpstream() {
+				headBranch = name
+			}
+		}
+	}
+	if remote == "" {
+		// git's default when nothing is configured
+		remote = "origin"
 	}
 
-	// Handle HTTPS URLs (https://github.com/owner/repo)
-	httpsRegex := regexp.MustCompile(`^https://github\.com/(.+/.+)$`)
-	if matches := httpsRegex.FindStringSubmatch(url); len(matches) > 1 {
-		return escapePath(matches[1]), nil
+	out, err := exec.Command("git", "remote", "get-url", "--push", "--", remote).Output()
+	if err != nil {
+		return base, headBranch
 	}
+	head, err := parseRemoteURL(strings.TrimSpace(string(out)))
+	if err != nil || !strings.EqualFold(head.Host, base.Host) {
+		return base, headBranch
+	}
+	return head, headBranch
+}
 
-	return "", fmt.Errorf("not a GitHub repository URL: %s", redactURL(remoteURL))
+// parseRemoteURL returns the repository of a remote URL, resolving SSH aliases.
+func parseRemoteURL(remoteURL string) (repository.Repository, error) {
+	repo, err := repository.Parse(remoteURL)
+	if err != nil {
+		return repo, err
+	}
+	if !strings.HasPrefix(remoteURL, "http") {
+		repo.Host = ssh.NewTranslator().Translate(&url.URL{Scheme: "ssh", Host: repo.Host}).Hostname()
+	}
+	return repo, nil
+}
+
+func pushesToUpstream() bool {
+	out, err := exec.Command("git", "config", "push.default").Output()
+	mode := strings.TrimSpace(string(out))
+	return err == nil && (mode == "upstream" || mode == "tracking")
 }
 
 var userinfoRegex = regexp.MustCompile(`://.*@`)
 
-// redactURL makes a remote URL safe to print: it hides credentials and replaces
-// characters that could control the terminal.
-func redactURL(remoteURL string) string {
+// redact makes text from git or gh safe to print: it hides credentials in URLs and
+// replaces characters that could control the terminal.
+func redact(text string) string {
 	printable := strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return '?'
 		}
 		return r
-	}, remoteURL)
+	}, text)
 	return userinfoRegex.ReplaceAllString(printable, "://***@")
 }
 
@@ -287,65 +277,42 @@ func colorizeOutput() bool {
 	}
 }
 
-func getGitHubToken() (string, error) {
-	// Without --hostname, gh may return a GitHub Enterprise token, which must not
-	// be sent to api.github.com
-	cmd := exec.Command("gh", "auth", "token", "--hostname", "github.com")
-	output, err := cmd.Output()
+// findOpenPR returns the open pull request of the current branch, or nil. gh knows
+// about forks, push settings and GitHub Enterprise, and keeps each token to its
+// own host.
+func findOpenPR() (*PullRequest, error) {
+	args := []string{"pr", "view", "--json", "number,url,state"}
+	verboseLog("gh", args)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stdout, stderr, err := gh.ExecContext(ctx, args...)
 	if err != nil {
-		return "", err
+		msg := strings.TrimSpace(stderr.String())
+		if strings.HasPrefix(msg, "no pull requests found") {
+			return nil, nil
+		}
+		if ctx.Err() != nil {
+			return nil, errors.New("gh timed out")
+		}
+		if msg == "" {
+			return nil, err
+		}
+		return nil, errors.New(msg)
 	}
-	return strings.TrimSpace(string(output)), nil
-}
 
-func checkExistingPR(repoURL, branch string) (*PullRequest, error) {
-	token, err := getGitHubToken()
-	if err != nil {
+	var pr PullRequest
+	if err := json.Unmarshal(stdout.Bytes(), &pr); err != nil {
 		return nil, err
 	}
-
-	parts := strings.Split(repoURL, "/")
-	if len(parts) != 2 {
-		return nil, fmt.Errorf("invalid repository URL format")
-	}
-	owner, repo := parts[0], parts[1]
-
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/pulls?head=%s:%s&state=open", owner, repo, owner, url.QueryEscape(branch))
-
-	req, err := http.NewRequest("GET", apiURL, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Set("Authorization", "token "+token)
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var pullRequests []PullRequest
-	if err := json.Unmarshal(body, &pullRequests); err != nil {
-		return nil, err
-	}
-
-	if len(pullRequests) == 0 {
+	// gh falls back to merged and closed pull requests
+	if pr.State != "OPEN" {
 		return nil, nil
 	}
+	return &pr, nil
+}
 
-	return &pullRequests[0], nil
+func warn(format string, args ...interface{}) {
+	fmt.Fprintf(os.Stderr, "Warning: %s\n", redact(fmt.Sprintf(format, args...)))
 }
 
 func exitWithError(format string, args ...interface{}) {

@@ -1,22 +1,18 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-)
 
-const testToken = "test-token"
+	"github.com/cli/go-gh/v2/pkg/repository"
+)
 
 // testEnv is an isolated working directory whose PATH only holds a git wrapper
 // plus the fake commands a test installs, so no test reaches the real gh,
@@ -45,10 +41,13 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Chdir(t.TempDir())
-	stubHTTP(t, func(req *http.Request) (*http.Response, error) {
-		t.Errorf("unexpected HTTP request: %s", req.URL)
-		return nil, errors.New("unexpected request")
-	})
+	// go-gh reads the configuration once per process, so tests choose the known
+	// hosts through the environment.
+	for _, name := range []string{"GH_HOST", "GH_REPO", "GH_PATH", "GITHUB_TOKEN"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
+	t.Setenv("GH_TOKEN", "test-token")
 	return e
 }
 
@@ -61,7 +60,7 @@ func newRepoEnv(t *testing.T, branch string, remotes ...string) *testEnv {
 	for i := 0; i < len(remotes); i += 2 {
 		e.git("remote", "add", remotes[i], remotes[i+1])
 	}
-	e.fakeGH()
+	e.fakeGH("echo unexpected gh call: $* >&2; exit 1")
 	e.fakeBrowser("exit 0")
 	return e
 }
@@ -73,8 +72,10 @@ func (e *testEnv) command(name, script string) {
 	}
 }
 
-func (e *testEnv) fakeGH() {
-	e.command("gh", `[ "$*" = "auth token --hostname github.com" ] && echo `+testToken)
+// fakeGH installs a gh that runs the script for the pull request lookup.
+func (e *testEnv) fakeGH(script string) {
+	e.command("gh", `if [ "$*" != "pr view --json number,url,state" ]; then echo "unexpected arguments: $*" >&2; exit 1; fi
+`+script)
 }
 
 func (e *testEnv) fakeBrowser(script string) {
@@ -114,23 +115,6 @@ func (e *testEnv) wantOpened(url string) {
 		}
 	}
 	e.t.Errorf("browser was not opened, want %q", url)
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func stubHTTP(t *testing.T, f roundTripFunc) {
-	t.Helper()
-	orig := http.DefaultTransport
-	http.DefaultTransport = f
-	t.Cleanup(func() { http.DefaultTransport = orig })
-}
-
-func respond(status int, body string) roundTripFunc {
-	return func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	}
 }
 
 // setGlobal sets a package variable for the duration of the test.
@@ -202,28 +186,38 @@ func runMain(t *testing.T, args ...string) result {
 
 const originURL = "https://github.com/him0/gh-open.git"
 
+const (
+	ghOpenPR   = `echo '{"number":12,"state":"OPEN","url":"https://github.com/him0/gh-open/pull/12"}'`
+	ghMergedPR = `echo '{"number":12,"state":"MERGED","url":"https://github.com/him0/gh-open/pull/12"}'`
+	ghNoPR     = `echo 'no pull requests found for branch "feature/x"' >&2; exit 1`
+)
+
 func TestMainOpensURL(t *testing.T) {
-	const existing = `[{"number":12,"html_url":"https://github.com/him0/gh-open/pull/12"}]`
+	const top = "https://github.com/him0/gh-open"
 	tests := []struct {
-		name string
-		args []string
-		api  roundTripFunc // nil: the API must not be called
-		want string
+		name   string
+		args   []string
+		gh     string // "": gh must not be called
+		want   string
+		stderr string
 	}{
-		{"existing PR", nil, respond(200, existing), "https://github.com/him0/gh-open/pull/12"},
-		{"no PR opens repository top", nil, respond(200, `[]`), "https://github.com/him0/gh-open"},
-		{"API failure falls back to new PR", nil, respond(500, ``), "https://github.com/him0/gh-open/pull/new/feature/x"},
-		{"--force-new skips the PR lookup", []string{"--force-new"}, nil, "https://github.com/him0/gh-open/pull/new/feature/x"},
+		{"open PR", nil, ghOpenPR, top + "/pull/12", ""},
+		{"no PR opens repository top", nil, ghNoPR, top, ""},
+		{"merged PR opens repository top", nil, ghMergedPR, top, ""},
+		{"gh failure", nil, "printf 'bad\\033[1m https://u:secret@h/' >&2; exit 1", top, "Warning: failed to look up the pull request: bad?[1m https://***@h/\n"},
+		{"silent gh failure", nil, "exit 4", top, "Warning: failed to look up the pull request: gh execution failed: exit status 4\n"},
+		{"invalid output", nil, "echo '{'", top, "Warning: failed to look up the pull request: unexpected end of JSON input\n"},
+		{"--force-new skips the PR lookup", []string{"--force-new"}, "", top + "/pull/new/feature/x", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newRepoEnv(t, "feature/x", "origin", originURL)
 			e.recordBrowser()
-			if tt.api != nil {
-				stubHTTP(t, tt.api)
+			if tt.gh != "" {
+				e.fakeGH(tt.gh)
 			}
 			got := runMain(t, tt.args...)
-			if want := (result{stdout: tt.want + "\n"}); got != want {
+			if want := (result{stdout: tt.want + "\n", stderr: tt.stderr}); got != want {
 				t.Errorf("got %+v, want %+v", got, want)
 			}
 			e.wantOpened(tt.want)
@@ -231,22 +225,49 @@ func TestMainOpensURL(t *testing.T) {
 	}
 }
 
-func TestMainEscapesBranch(t *testing.T) {
-	const branch, want = "fix/a&state=all#1%41", "https://github.com/him0/gh-open/pull/new/fix/a&state=all%231%2541"
-	for _, args := range [][]string{{"--force-new"}, nil} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			newRepoEnv(t, branch, "origin", originURL)
-			stubHTTP(t, func(r *http.Request) (*http.Response, error) {
-				q := r.URL.Query()
-				if len(q) != 2 || q.Get("head") != "him0:"+branch || q.Get("state") != "open" {
-					t.Errorf("query = %v, want the branch in head only", q)
-				}
-				return respond(500, ``)(r)
-			})
-			if got := runMain(t, args...); got != (result{stdout: want + "\n"}) {
-				t.Errorf("got %+v, want stdout %q", got, want)
+func TestNewPRURL(t *testing.T) {
+	const fork, parent = "https://github.com/me/fork", "git@github.com:up/repo.git"
+	tests := []struct {
+		name    string
+		remotes []string
+		config  []string
+		want    string
+	}{
+		{"single remote", []string{"origin", parent}, nil, "up/repo/pull/new/feature/x"},
+		{"unknown remote name", []string{"other", parent}, nil, "up/repo/pull/new/feature/x"},
+		{"fork as origin", []string{"origin", fork, "upstream", parent}, nil, "me/fork/pull/new/feature/x"},
+		{"tracks the fork", []string{"mine", fork, "upstream", parent},
+			[]string{"branch.feature/x.remote", "mine", "branch.feature/x.merge", "refs/heads/feature/x"}, "me/fork/pull/new/feature/x"},
+		{"started from upstream main", []string{"origin", fork, "upstream", parent},
+			[]string{"branch.feature/x.remote", "upstream", "branch.feature/x.merge", "refs/heads/main", "branch.feature/x.pushRemote", "origin", "push.default", "upstream"},
+			"me/fork/pull/new/feature/x"},
+		{"other name without push.default=upstream", []string{"origin", parent},
+			[]string{"branch.feature/x.remote", "origin", "branch.feature/x.merge", "refs/heads/main"}, "up/repo/pull/new/feature/x"},
+		{"other name with push.default=upstream", []string{"origin", parent},
+			[]string{"branch.feature/x.remote", "origin", "branch.feature/x.merge", "refs/heads/y#1", "push.default", "upstream"}, "up/repo/pull/new/y%231"},
+		{"push URL", []string{"origin", parent}, []string{"remote.origin.pushurl", fork}, "me/fork/pull/new/feature/x"},
+		{"push to another host", []string{"origin", parent}, []string{"remote.origin.pushurl", "https://gitlab.com/me/fork"}, "up/repo/pull/new/feature/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newRepoEnv(t, "feature/x", tt.remotes...)
+			// A born branch, so that git reports its push settings
+			e.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init")
+			for i := 0; i < len(tt.config); i += 2 {
+				e.git("config", tt.config[i], tt.config[i+1])
+			}
+			if got, want := runMain(t, "--force-new"), (result{stdout: "https://github.com/" + tt.want + "\n"}); got != want {
+				t.Errorf("got %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestMainEscapesBranch(t *testing.T) {
+	newRepoEnv(t, "fix/a&state=all#1%41", "origin", originURL)
+	const want = "https://github.com/him0/gh-open/pull/new/fix/a&state=all%231%2541"
+	if got := runMain(t, "--force-new"); got != (result{stdout: want + "\n"}) {
+		t.Errorf("got %+v, want stdout %q", got, want)
 	}
 }
 
@@ -269,12 +290,14 @@ func TestMainErrors(t *testing.T) {
 		want  string
 	}{
 		{"not a repository", func(t *testing.T) { newTestEnv(t) }, "fatal: Not a git repository"},
-		{"no remotes", func(t *testing.T) { newRepoEnv(t, "main") }, "no git remotes found"},
-		{"not GitHub", func(t *testing.T) { newRepoEnv(t, "main", "origin", "https://gitlab.com/o/r.git") },
-			"Failed to extract GitHub repository URL: not a GitHub repository URL: https://gitlab.com/o/r.git"},
-		{"credentials and control characters", func(t *testing.T) {
-			newRepoEnv(t, "main", "origin", "https://user:secret@github.com/o/r\x1b]0;x\a.git")
-		}, "Failed to extract GitHub repository URL: not a GitHub repository URL: https://***@github.com/o/r?]0;x?.git"},
+		{"no remotes", func(t *testing.T) { newRepoEnv(t, "main") },
+			"unable to determine current repository, no git remotes configured for this repository"},
+		{"not a known host, credentials are not shown", func(t *testing.T) { newRepoEnv(t, "main", "origin", "https://user:secret@gitlab.com/o/r.git") },
+			"unable to determine current repository, none of the git remotes configured for this repository point to a known GitHub host"},
+		{"not logged in", func(t *testing.T) {
+			newRepoEnv(t, "main", "origin", originURL)
+			t.Setenv("GH_TOKEN", "")
+		}, "gh is not logged in to any GitHub host, run `gh auth login`"},
 		{"detached HEAD", func(t *testing.T) { newRepoEnv(t, "main", "origin", originURL).detachHead() },
 			"Failed to get current branch: exit status 128"},
 	}
@@ -308,14 +331,14 @@ func TestMainColor(t *testing.T) {
 func TestMainVerbose(t *testing.T) {
 	t.Run("existing PR and browser command", func(t *testing.T) {
 		e := newRepoEnv(t, "main", "origin", originURL)
-		stubHTTP(t, respond(200, `[{"number":12,"html_url":"https://example.com/12"}]`))
+		e.fakeGH(ghOpenPR)
 		browser := "xdg-open"
 		if runtime.GOOS == "darwin" {
 			browser = "open"
 		}
 		// Even with --color=always, the log is plain when stderr is not a terminal.
 		got := runMain(t, "--verbose", "--color=always").stderr
-		want := "$ Found existing PR #12\n$ " + filepath.Join(e.binDir, browser) + " https://example.com/12\n"
+		want := "$ gh pr view --json number,url,state\n$ Found existing PR #12\n$ " + filepath.Join(e.binDir, browser) + " https://github.com/him0/gh-open/pull/12\n"
 		if got != want {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}
@@ -325,7 +348,7 @@ func TestMainVerbose(t *testing.T) {
 		e.git("init", "-q", "-b", "main")
 		e.git("remote", "add", "origin", originURL)
 		got := runMain(t, "--verbose")
-		for _, want := range []string{"$ Warning: Failed to check existing PR ", "$ Failed to open browser "} {
+		for _, want := range []string{"Warning: failed to look up the pull request: ", "$ Failed to open browser "} {
 			if !strings.Contains(got.stderr, want) {
 				t.Errorf("stderr = %q, want it to contain %q", got.stderr, want)
 			}
@@ -370,7 +393,7 @@ Options:
 	}
 }
 
-func TestGetMainRemote(t *testing.T) {
+func TestCurrentRepo(t *testing.T) {
 	tests := []struct {
 		name    string
 		remotes []string
@@ -380,7 +403,6 @@ func TestGetMainRemote(t *testing.T) {
 		{"github before origin", []string{"origin", "github", "other"}, "github"},
 		{"origin before others", []string{"other", "origin", "another"}, "origin"},
 		{"first by name without a known remote", []string{"d", "b", "e", "c", "a"}, "a"},
-		{"only an unknown remote", []string{"other"}, "other"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -388,54 +410,35 @@ func TestGetMainRemote(t *testing.T) {
 			for _, r := range tt.remotes {
 				e.git("remote", "add", r, "https://github.com/"+r+"/repo")
 			}
-			got, err := getMainRemote()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if want := (Remote{tt.want, "https://github.com/" + tt.want + "/repo"}); *got != want {
-				t.Errorf("got %+v, want %+v", *got, want)
+			got, err := currentRepo()
+			if want := (repository.Repository{Host: "github.com", Owner: tt.want, Name: "repo"}); err != nil || got != want {
+				t.Errorf("got %+v, %v; want %+v", got, err, want)
 			}
 		})
 	}
-
-	t.Run("git failure", func(t *testing.T) {
-		newTestEnv(t)
-		var exitErr *exec.ExitError
-		if got, err := getMainRemote(); got != nil || !errors.As(err, &exitErr) {
-			t.Errorf("got %v, %v; want the git error", got, err)
-		}
-	})
 }
 
-func TestGetRemotesUsesFetchURL(t *testing.T) {
-	e := newRepoEnv(t, "main", "origin", originURL)
-	e.git("remote", "set-url", "--push", "origin", "https://github.com/fork/push.git")
-	got, err := getRemotes()
-	if want := []Remote{{"origin", originURL}}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("got %v, %v; want %v", got, err, want)
-	}
-}
-
-func TestExtractGitHubURL(t *testing.T) {
-	tests := []struct{ in, want string }{ // want "": error
-		{"git@github.com:owner/repo.git", "owner/repo"},
-		{"git@github.com:owner/repo", "owner/repo"},
-		{"https://github.com/owner/repo.git", "owner/repo"},
-		{"https://github.com/owner/repo", "owner/repo"},
-		{"https://github.com/owner/re?po#\x1b", "owner/re%3Fpo%23%1B"},
-		{"git@github.com:owner/re?po", "owner/re%3Fpo"},
-		{"https://github.com/owner", ""},
-		{"git@github.com:owner", ""},
-		{"https://githubXcom/owner/repo", ""},
-		{"git@githubXcom:owner/repo", ""},
-		{"https://example.com/https://github.com/owner/repo", ""},
-		{"x-git@github.com:owner/repo", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.in, func(t *testing.T) {
-			got, err := extractGitHubURL(tt.in)
-			if got != tt.want || (err != nil) != (tt.want == "") {
-				t.Errorf("got %q, %v; want %q", got, err, tt.want)
+func TestMainRemoteURLs(t *testing.T) {
+	for in, want := range map[string]string{
+		"git@github.com:owner/repo.git":             "https://github.com/owner/repo",
+		"git@GitHub.com:owner/repo":                 "https://github.com/owner/repo",
+		"ssh://git@github.com/owner/repo.git":       "https://github.com/owner/repo",
+		"https://github.com/owner/repo.git":         "https://github.com/owner/repo",
+		"https://github.com/owner/repo/":            "https://github.com/owner/repo",
+		"https://user:secret@github.com/owner/repo": "https://github.com/owner/repo",
+		"https://github.com/owner/re%3Fpo%23":       "https://github.com/owner/re%3Fpo%23",
+		"git@work:owner/repo.git":                   "https://github.com/owner/repo",
+		"git@ghe.example.com:owner/repo.git":        "https://ghe.example.com/owner/repo",
+	} {
+		t.Run(in, func(t *testing.T) {
+			e := newRepoEnv(t, "main", "origin", in)
+			t.Setenv("GH_HOST", "ghe.example.com")
+			// Resolve the SSH alias "work"
+			e.command("ssh", `for h; do :; done; [ "$h" = work ] && h=github.com; echo "hostname $h"`)
+			for flag, path := range map[string]string{"--list": "/pulls", "--force-new": "/pull/new/main"} {
+				if got := runMain(t, flag); got != (result{stdout: want + path + "\n"}) {
+					t.Errorf("%s: got %+v, want %q", flag, got, want+path)
+				}
 			}
 		})
 	}
@@ -453,82 +456,5 @@ func TestColorizeOutput(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-func TestCheckExistingPRRequest(t *testing.T) {
-	newRepoEnv(t, "main")
-	var req *http.Request
-	stubHTTP(t, func(r *http.Request) (*http.Response, error) {
-		req = r
-		return respond(200, `[{"number":1,"html_url":"u1","head":{"ref":"feature/x"}},{"number":2}]`)(r)
-	})
-	pr, err := checkExistingPR("owner/repo", "feature/x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pr.Number != 1 || pr.URL != "u1" || pr.Head.Ref != "feature/x" {
-		t.Errorf("got %+v, want the first PR", *pr)
-	}
-
-	if got, want := req.Method+" "+req.URL.String(), "GET https://api.github.com/repos/owner/repo/pulls?head=owner:feature%2Fx&state=open"; got != want {
-		t.Errorf("request = %q, want %q", got, want)
-	}
-	if got, want := req.Header.Get("Authorization"), "token "+testToken; got != want {
-		t.Errorf("Authorization = %q, want %q", got, want)
-	}
-	if got, want := req.Header.Get("Accept"), "application/vnd.github.v3+json"; got != want {
-		t.Errorf("Accept = %q, want %q", got, want)
-	}
-	deadline, ok := req.Context().Deadline()
-	if left := time.Until(deadline); !ok || left > 10*time.Second || left < 9500*time.Millisecond {
-		t.Errorf("request deadline in %v (set: %v), want about 10s", left, ok)
-	}
-}
-
-type trackedBody struct {
-	io.Reader
-	closed bool
-}
-
-func (b *trackedBody) Close() error { b.closed = true; return nil }
-
-type failingReader struct{ err error }
-
-func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
-
-func TestCheckExistingPRErrors(t *testing.T) {
-	errNetwork := errors.New("network down")
-	errRead := errors.New("connection reset")
-	body := &trackedBody{Reader: failingReader{errRead}}
-	tests := []struct {
-		name, repo, branch string
-		api                roundTripFunc // nil: the API must not be called
-		want               string
-	}{
-		{"repository without owner", "repo", "b", nil, "invalid repository URL format"},
-		{"repository with extra path", "o/r/x", "b", nil, "invalid repository URL format"},
-		{"invalid request URL", "o/r\x7f", "b", nil, "invalid control character in URL"},
-		{"network error", "o/r", "b", func(*http.Request) (*http.Response, error) { return nil, errNetwork }, errNetwork.Error()},
-		{"non-200 status", "o/r", "b", respond(404, `[]`), "GitHub API returned status 404"},
-		{"body read error", "o/r", "b", func(r *http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 200, Body: body, Request: r}, nil
-		}, errRead.Error()},
-		{"invalid JSON", "o/r", "b", respond(200, `{`), "unexpected end of JSON input"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			newRepoEnv(t, "main")
-			if tt.api != nil {
-				stubHTTP(t, tt.api)
-			}
-			pr, err := checkExistingPR(tt.repo, tt.branch)
-			if pr != nil || err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("got %v, %v; want error containing %q", pr, err, tt.want)
-			}
-		})
-	}
-	if !body.closed {
-		t.Error("response body was not closed")
 	}
 }
